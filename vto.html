@@ -58,6 +58,76 @@
       max-height: 460px;
       overflow-y: auto;
     }
+
+    #color-selector {
+      position: absolute;
+      bottom: 20px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 20;
+      display: flex;
+      gap: 12px;
+      background: rgba(0, 0, 0, 0.8);
+      padding: 12px 20px;
+      border-radius: 12px;
+      align-items: center;
+    }
+
+    .color-option {
+      width: 44px;
+      height: 44px;
+      border-radius: 50%;
+      cursor: pointer;
+      border: 3px solid transparent;
+      transition: all 0.2s ease;
+      position: relative;
+      overflow: hidden;
+    }
+
+    .color-option:hover {
+      transform: scale(1.1);
+    }
+
+    .color-option.selected {
+      border-color: #00d4ff;
+      box-shadow: 0 0 12px rgba(0, 212, 255, 0.6);
+    }
+
+    .color-option .lens-preview {
+      position: absolute;
+      top: 6px;
+      left: 6px;
+      right: 6px;
+      bottom: 6px;
+      border-radius: 50%;
+      border: 1px solid rgba(255, 255, 255, 0.3);
+    }
+
+    .color-option .frame-indicator {
+      position: absolute;
+      bottom: -4px;
+      left: 50%;
+      transform: translateX(-50%);
+      width: 16px;
+      height: 4px;
+      border-radius: 2px;
+    }
+
+    .color-label {
+      color: white;
+      font-size: 12px;
+      text-align: center;
+      margin-top: 4px;
+      white-space: nowrap;
+    }
+
+    #color-selector .selector-title {
+      color: #aaa;
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 1px;
+      margin-right: 8px;
+    }
   </style>
 </head>
 
@@ -65,6 +135,34 @@
   <video id="video" autoplay playsinline muted></video>
   <canvas id="canvas" width="640" height="480"></canvas>
   <div id="output">Initializing...</div>
+
+  <div id="color-selector">
+    <span class="selector-title">Specs</span>
+    <div class="color-option selected" data-frame="#111111" data-lens="#dfefff" data-lens-opacity="0.24" data-lens-transmission="0.45" title="Default">
+      <div class="lens-preview" style="background: rgba(223, 239, 255, 0.4);"></div>
+      <div class="frame-indicator" style="background: #111111;"></div>
+    </div>
+    <div class="color-option" data-frame="#1a1a1a" data-lens="#1a1a1a" data-lens-opacity="0.85" data-lens-transmission="0.05" title="Black">
+      <div class="lens-preview" style="background: rgba(26, 26, 26, 0.9);"></div>
+      <div class="frame-indicator" style="background: #1a1a1a;"></div>
+    </div>
+    <div class="color-option" data-frame="#c9a86c" data-lens="#2d1f0f" data-lens-opacity="0.35" data-lens-transmission="0.35" title="Gold">
+      <div class="lens-preview" style="background: rgba(45, 31, 15, 0.5);"></div>
+      <div class="frame-indicator" style="background: linear-gradient(90deg, #c9a86c, #e8d5a3);"></div>
+    </div>
+    <div class="color-option" data-frame="#3d3d3d" data-lens="#00ffaa" data-lens-opacity="0.30" data-lens-transmission="0.50" title="Mint">
+      <div class="lens-preview" style="background: rgba(0, 255, 170, 0.4);"></div>
+      <div class="frame-indicator" style="background: #3d3d3d;"></div>
+    </div>
+    <div class="color-option" data-frame="#8b4513" data-lens="#f5deb3" data-lens-opacity="0.20" data-lens-transmission="0.60" title="Tortoise">
+      <div class="lens-preview" style="background: rgba(245, 222, 179, 0.35);"></div>
+      <div class="frame-indicator" style="background: #8b4513;"></div>
+    </div>
+    <div class="color-option" data-frame="#2a2a2a" data-lens="#ffffff" data-lens-opacity="0.03" data-lens-transmission="0.95" title="Clear">
+      <div class="lens-preview" style="background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255,255,255,0.15);"></div>
+      <div class="frame-indicator" style="background: #2a2a2a;"></div>
+    </div>
+  </div>
 
   <script type="module">
     import * as THREE from "three";
@@ -125,9 +223,15 @@
       rightBaseVector: null
     };
 
+    // Current color variant
+    let currentFrameColor = 0x111111;
+    let currentLensColor = 0xdfefff;
+    let currentLensOpacity = 0.24;
+    let currentLensTransmission = 0.45;
+
     const GLB_FILE = "SunglassesKhronos.glb";
 
-    const MODEL_SIZE_FIX = 1.15;
+    const MODEL_SIZE_FIX = 1.25;
     const FRAME_WIDTH_TO_FACE_WIDTH = 0.92;
 
     const MODEL_OFFSET_X = 0.0;
@@ -208,7 +312,7 @@
     const BASE_ROTATION_Z = 0;
 
     const ENABLE_TEMPLE_HINGE_ROTATION = true;
-    const MAX_TEMPLE_ROTATION_DEG = 20;
+    const MAX_TEMPLE_ROTATION_DEG = 18;
     const TEMPLE_ROTATION_SMOOTHING = 0.18;
 
     const LEFT_TEMPLE_DIRECTION = 1;
@@ -424,12 +528,12 @@
 
     function makeLensMaterial(oldMat) {
       const mat = new THREE.MeshPhysicalMaterial({
-        color: getSafeColor(oldMat, 0xdfefff),
+        color: getSafeColor(oldMat, currentLensColor),
         transparent: true,
-        opacity: REALISM.lensOpacity,
+        opacity: currentLensOpacity,
         roughness: REALISM.lensRoughness,
         metalness: 0,
-        transmission: REALISM.lensTransmission,
+        transmission: currentLensTransmission,
         thickness: REALISM.lensThickness,
         ior: 1.45,
         clearcoat: 1.0,
@@ -460,7 +564,7 @@
     }
 
     function makeFrameMaterial(oldMat) {
-      const color = getSafeColor(oldMat, 0x111111);
+      const color = new THREE.Color(currentFrameColor);
       color.multiplyScalar(0.82);
 
       const mat = new THREE.MeshPhysicalMaterial({
@@ -509,6 +613,99 @@
           : newMats[0];
 
         child.renderOrder = isLensMesh(child, newMats[0]) ? 4 : 3;
+      });
+    }
+
+    function updateGlassesColors() {
+      if (!glasses) return;
+
+      glasses.traverse((child) => {
+        if (!child.isMesh || !child.material) return;
+
+        const oldMats = Array.isArray(child.material)
+          ? child.material
+          : [child.material];
+
+        const newMats = oldMats.map((oldMat) => {
+          if (isLensMesh(child, oldMat)) {
+            // Update lens material with new colors
+            const mat = new THREE.MeshPhysicalMaterial({
+              color: new THREE.Color(currentLensColor),
+              transparent: true,
+              opacity: currentLensOpacity,
+              roughness: REALISM.lensRoughness,
+              metalness: 0,
+              transmission: currentLensTransmission,
+              thickness: REALISM.lensThickness,
+              ior: 1.45,
+              clearcoat: 1.0,
+              clearcoatRoughness: 0.03,
+              depthTest: true,
+              depthWrite: false,
+              side: THREE.DoubleSide
+            });
+            copyCommonMaps(oldMat, mat);
+            return mat;
+          }
+
+          if (isMetalMesh(child, oldMat)) {
+            // Keep metal material as is
+            return oldMat;
+          }
+
+          // Update frame material with new color
+          const frameColor = new THREE.Color(currentFrameColor);
+          frameColor.multiplyScalar(0.82);
+
+          const mat = new THREE.MeshPhysicalMaterial({
+            color: frameColor,
+            roughness: REALISM.frameRoughness,
+            metalness: REALISM.frameMetalness,
+            clearcoat: REALISM.frameClearcoat,
+            clearcoatRoughness: REALISM.frameClearcoatRoughness,
+            sheen: 0.12,
+            sheenRoughness: 0.5,
+            depthTest: true,
+            depthWrite: true,
+            side: THREE.DoubleSide
+          });
+          copyCommonMaps(oldMat, mat);
+          return mat;
+        });
+
+        child.material = Array.isArray(child.material)
+          ? newMats
+          : newMats[0];
+
+        child.renderOrder = isLensMesh(child, newMats[0]) ? 4 : 3;
+      });
+    }
+
+    function setupColorSelector() {
+      const options = document.querySelectorAll('.color-option');
+
+      options.forEach(option => {
+        option.addEventListener('click', () => {
+          // Remove selected class from all
+          options.forEach(o => o.classList.remove('selected'));
+          // Add selected class to clicked
+          option.classList.add('selected');
+
+          // Get color values from data attributes
+          const frameColor = option.dataset.frame;
+          const lensColor = option.dataset.lens;
+          const lensOpacity = parseFloat(option.dataset.lensOpacity);
+          const lensTransmission = parseFloat(option.dataset.lensTransmission);
+
+          // Convert hex strings to numbers
+          currentFrameColor = parseInt(frameColor.replace('#', ''), 16);
+          currentLensColor = parseInt(lensColor.replace('#', ''), 16);
+          currentLensOpacity = lensOpacity;
+          currentLensTransmission = lensTransmission;
+
+          // Update materials
+          updateGlassesColors();
+        });
       });
     }
 
@@ -1342,6 +1539,7 @@
       try {
         await setupCamera();
         initThree();
+        setupColorSelector();
         await loadFaceMesh();
         detect();
       } catch (error) {
