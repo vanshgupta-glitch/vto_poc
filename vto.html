@@ -162,6 +162,10 @@
       <div class="lens-preview" style="background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255,255,255,0.15);"></div>
       <div class="frame-indicator" style="background: #2a2a2a;"></div>
     </div>
+    <div class="color-option" data-frame="#333333" data-lens="#1a1a2e" data-lens-opacity="0.55" data-lens-transmission="0.25" title="Dark Sunglasses">
+      <div class="lens-preview" style="background: rgba(26, 26, 46, 0.7);"></div>
+      <div class="frame-indicator" style="background: #333333;"></div>
+    </div>
   </div>
 
   <script type="module">
@@ -236,6 +240,7 @@
 
     const MODEL_OFFSET_X = 0.0;
     const MODEL_OFFSET_Y = -0.20;
+    const MODEL_OFFSET_Z = -0.15;
 
     const NOSE_ANCHOR_OFFSET_X = 0.0;
     const NOSE_ANCHOR_OFFSET_Y = 0.0;
@@ -244,24 +249,32 @@
     const SCALE_SMOOTHING = 0.25;
 
     const REALISM = {
-      frameRoughness: 0.30,
-      frameMetalness: 0.16,
-      frameClearcoat: 0.75,
-      frameClearcoatRoughness: 0.20,
+      frameRoughness: 0.25,
+      frameMetalness: 0.25,
+      frameClearcoat: 1.0,
+      frameClearcoatRoughness: 0.08,
+      frameIridescence: 1.0,
+      frameIridescenceIOR: 1.3,
+      frameIridescenceThicknessRange: [100, 400],
+      frameSheen: 0.25,
+      frameSheenRoughness: 0.3,
+      frameSheenColor: 0xffffff,
+      frameReflectivity: 0.5,
 
-      metalRoughness: 0.22,
-      metalMetalness: 0.82,
+      metalRoughness: 0.18,
+      metalMetalness: 0.95,
+      metalReflectivity: 0.9,
 
       lensOpacity: 0.24,
       lensRoughness: 0.025,
       lensTransmission: 0.45,
       lensThickness: 0.035,
 
-      toneMappingExposure: 1.08,
-      hemiLightIntensity: 1.10,
-      keyLightIntensity: 1.55,
-      fillLightIntensity: 0.55,
-      rimLightIntensity: 0.85,
+      toneMappingExposure: 1.15,
+      hemiLightIntensity: 1.25,
+      keyLightIntensity: 2.0,
+      fillLightIntensity: 0.65,
+      rimLightIntensity: 1.0,
 
       contactShadowOpacity: 0.22
     };
@@ -312,7 +325,7 @@
     const BASE_ROTATION_Z = 0;
 
     const ENABLE_TEMPLE_HINGE_ROTATION = true;
-    const MAX_TEMPLE_ROTATION_DEG = 18;
+    const MAX_TEMPLE_ROTATION_DEG = 12;
     const TEMPLE_ROTATION_SMOOTHING = 0.18;
 
     const LEFT_TEMPLE_DIRECTION = 1;
@@ -374,11 +387,12 @@
         canvas,
         alpha: true,
         antialias: true,
-        powerPreference: "high-performance"
+        powerPreference: "high-performance",
+        logarithmicDepthBuffer: false
       });
 
       renderer.setSize(WIDTH, HEIGHT);
-      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2.5));
       renderer.setClearColor(0x000000, 0);
 
       renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -391,6 +405,11 @@
 
       if ("physicallyCorrectLights" in renderer) {
         renderer.physicallyCorrectLights = true;
+      }
+
+      // Enable more realistic rendering features
+      if (renderer.localClippingEnabled !== undefined) {
+        renderer.localClippingEnabled = true;
       }
 
       scene = new THREE.Scene();
@@ -412,40 +431,52 @@
     }
 
     function setupRealisticLighting() {
+      // Main hemisphere light (ambient)
       scene.add(
         new THREE.HemisphereLight(
           0xffffff,
-          0x3e4653,
+          0x444444,
           REALISM.hemiLightIntensity
         )
       );
 
-      const key = new THREE.DirectionalLight(
-        0xffffff,
-        REALISM.keyLightIntensity
-      );
-      key.position.set(-1.6, 1.9, 3.2);
+      // Key light - main directional light with soft shadows
+      const key = new THREE.DirectionalLight(0xffffff, REALISM.keyLightIntensity);
+      key.position.set(-2, 2.5, 4);
       key.castShadow = true;
+      key.shadow.mapSize.width = 2048;
+      key.shadow.mapSize.height = 2048;
+      key.shadow.radius = 4;
       scene.add(key);
 
-      const fill = new THREE.DirectionalLight(
-        0xbfd7ff,
-        REALISM.fillLightIntensity
-      );
-      fill.position.set(2.2, 0.6, 2.6);
+      // Fill light - softer, cooler tone from opposite side
+      const fill = new THREE.DirectionalLight(0xc8d8ff, REALISM.fillLightIntensity);
+      fill.position.set(3, 0.5, 3);
       scene.add(fill);
 
-      const rim = new THREE.DirectionalLight(
-        0xffffff,
-        REALISM.rimLightIntensity
-      );
-      rim.position.set(0, 1.2, -3);
+      // Rim light - backlight for edge definition
+      const rim = new THREE.DirectionalLight(0xffffff, REALISM.rimLightIntensity);
+      rim.position.set(0, 2, -4);
       scene.add(rim);
 
-      const pmrem = new THREE.PMREMGenerator(renderer);
-      const room = new RoomEnvironment();
+      // Accent lights for better reflections
+      const accent1 = new THREE.PointLight(0xffeedd, 0.4);
+      accent1.position.set(-3, 1, 2);
+      scene.add(accent1);
 
-      scene.environment = pmrem.fromScene(room, 0.04).texture;
+      const accent2 = new THREE.PointLight(0xddeeff, 0.3);
+      accent2.position.set(3, 2, 1);
+      scene.add(accent2);
+
+      // High-quality environment map for realistic reflections
+      const pmrem = new THREE.PMREMGenerator(renderer);
+      pmrem.compileEquirectangularShader();
+
+      const room = new RoomEnvironment();
+      const envMap = pmrem.fromScene(room, 0.02).texture;
+
+      scene.environment = envMap;
+      scene.background = null;
     }
 
     function screenToThree(x, y) {
@@ -535,9 +566,12 @@
         metalness: 0,
         transmission: currentLensTransmission,
         thickness: REALISM.lensThickness,
-        ior: 1.45,
+        ior: 1.52,
         clearcoat: 1.0,
-        clearcoatRoughness: 0.03,
+        clearcoatRoughness: 0.02,
+        clearcoatIOR: 1.5,
+        reflectivity: 0.5,
+        envMapIntensity: 1.0,
         depthTest: true,
         depthWrite: false,
         side: THREE.DoubleSide
@@ -552,8 +586,11 @@
         color: getSafeColor(oldMat, 0xd8d0c2),
         roughness: REALISM.metalRoughness,
         metalness: REALISM.metalMetalness,
-        clearcoat: 0.65,
-        clearcoatRoughness: 0.16,
+        reflectivity: REALISM.metalReflectivity,
+        clearcoat: 0.8,
+        clearcoatRoughness: 0.1,
+        clearcoatIOR: 1.5,
+        envMapIntensity: 2.0,
         depthTest: true,
         depthWrite: true,
         side: THREE.DoubleSide
@@ -565,16 +602,23 @@
 
     function makeFrameMaterial(oldMat) {
       const color = new THREE.Color(currentFrameColor);
-      color.multiplyScalar(0.82);
+      color.multiplyScalar(0.85);
 
       const mat = new THREE.MeshPhysicalMaterial({
         color,
         roughness: REALISM.frameRoughness,
         metalness: REALISM.frameMetalness,
+        reflectivity: REALISM.frameReflectivity,
         clearcoat: REALISM.frameClearcoat,
         clearcoatRoughness: REALISM.frameClearcoatRoughness,
-        sheen: 0.12,
-        sheenRoughness: 0.5,
+        clearcoatIOR: 1.5,
+        iridescence: REALISM.frameIridescence,
+        iridescenceIOR: REALISM.frameIridescenceIOR,
+        iridescenceThicknessRange: REALISM.frameIridescenceThicknessRange,
+        sheen: REALISM.frameSheen,
+        sheenRoughness: REALISM.frameSheenRoughness,
+        sheenColor: new THREE.Color(REALISM.frameSheenColor),
+        envMapIntensity: 1.5,
         depthTest: true,
         depthWrite: true,
         side: THREE.DoubleSide
@@ -1386,6 +1430,7 @@
 
         targetPosition.x += MODEL_OFFSET_X;
         targetPosition.y += MODEL_OFFSET_Y;
+        targetPosition.z += MODEL_OFFSET_Z;
 
         if (!glasses.visible) {
           lastPosition.copy(targetPosition);
