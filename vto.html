@@ -95,6 +95,9 @@
     let faceMeshOccluder = null;
     let faceMeshGeometry = null;
 
+    let noseOccluder = null;
+    let noseOccluderGeometry = null;
+
     let contactShadowGroup = null;
     let bridgeShadow = null;
     let frameShadow = null;
@@ -167,6 +170,15 @@
       54, 103, 67, 109
     ];
 
+    const NOSE_OUTLINE = [
+      6, 197, 195, 5, 168,
+      358, 429, 437, 420, 360,
+      331, 279, 278, 344,
+      1, 326, 97, 2,
+      48, 49, 102,
+      131, 209, 217, 198, 129
+    ];
+
     const FACE_OCCLUDER_CENTER = 1;
 
     const ENABLE_HEAD_ROTATION = true;
@@ -196,7 +208,7 @@
     const BASE_ROTATION_Z = 0;
 
     const ENABLE_TEMPLE_HINGE_ROTATION = true;
-    const MAX_TEMPLE_ROTATION_DEG = 25;
+    const MAX_TEMPLE_ROTATION_DEG = 20;
     const TEMPLE_ROTATION_SMOOTHING = 0.18;
 
     const LEFT_TEMPLE_DIRECTION = 1;
@@ -205,6 +217,11 @@
     const TEMPLE_HINGE_Z_SIDE = "max";
 
     const TEMPLE_LENGTH_SCALE = 4.0;
+
+    const FACE_OCCL_FWD_OFFSET = -0.75;
+    const FACE_OCCL_CONE_DEPTH_RATIO = 0.4;
+    const NOSE_OCCL_FWD_OFFSET = 0.1;
+    const NOSE_OCCL_CONE_DEPTH = 0.4;
 
     async function setupCamera() {
       output.innerHTML = "Opening camera...";
@@ -726,6 +743,21 @@
       faceMeshOccluder.visible = false;
 
       scene.add(faceMeshOccluder);
+
+      noseOccluderGeometry = new THREE.BufferGeometry();
+
+      const noseMaterial = new THREE.MeshBasicMaterial({
+        colorWrite: false,
+        depthWrite: true,
+        depthTest: true,
+        side: THREE.DoubleSide
+      });
+
+      noseOccluder = new THREE.Mesh(noseOccluderGeometry, noseMaterial);
+      noseOccluder.renderOrder = 2;
+      noseOccluder.visible = false;
+
+      scene.add(noseOccluder);
     }
 
     function getTempleHingeWorld(templeObject) {
@@ -1071,6 +1103,20 @@
         const forehead = keypoints[10];
         const chin = keypoints[152];
 
+        const leRaw = keypoints[33];
+        const reRaw = keypoints[263];
+
+        const leW = screenToThree(leRaw.x, leRaw.y);
+        const reW = screenToThree(reRaw.x, reRaw.y);
+        const fhW = screenToThree(forehead.x, forehead.y);
+        const chW = screenToThree(chin.x, chin.y);
+
+        const xAxis = new THREE.Vector3().subVectors(reW, leW).normalize();
+        const yAxis = new THREE.Vector3().subVectors(fhW, chW).normalize();
+        const faceZAxis = new THREE.Vector3().crossVectors(xAxis, yAxis).normalize();
+
+        if (faceZAxis.z < 0) faceZAxis.negate();
+
         const noseWorld = screenToThree(noseBridge.x, noseBridge.y);
 
         const leftWorld = screenToThree(faceSideLeft.x, faceSideLeft.y);
@@ -1165,17 +1211,15 @@
 
           const positions = [];
 
-          for (let i = 0; i < keypoints.length; i++) {
-            const p = keypoints[i];
+          for (const index of FACE_OVAL_POINTS) {
+            const p = keypoints[index];
             const w = screenToThree(p.x, p.y);
-
-            // Keep occluder slightly in front of glasses depth
-            w.z = glasses.position.z - 0.55;
-
+            w.x += faceZAxis.x * FACE_OCCL_FWD_OFFSET;
+            w.y += faceZAxis.y * FACE_OCCL_FWD_OFFSET;
+            w.z += faceZAxis.z * FACE_OCCL_FWD_OFFSET;
             positions.push(w.x, w.y, w.z);
           }
 
-          // Create real face center by averaging face oval points
           const center = new THREE.Vector3();
 
           for (const index of FACE_OVAL_POINTS) {
@@ -1185,9 +1229,12 @@
           }
 
           center.divideScalar(FACE_OVAL_POINTS.length);
-          center.z = glasses.position.z - 0.55;
 
-          // Add calculated center point as extra vertex
+          const coneDepth = faceWidthWorld * FACE_OCCL_CONE_DEPTH_RATIO;
+          center.x -= faceZAxis.x * coneDepth;
+          center.y -= faceZAxis.y * coneDepth;
+          center.z -= faceZAxis.z * coneDepth;
+
           const centerIndex = positions.length / 3;
           positions.push(center.x, center.y, center.z);
 
@@ -1196,8 +1243,8 @@
           for (let i = 0; i < FACE_OVAL_POINTS.length; i++) {
             indices.push(
               centerIndex,
-              FACE_OVAL_POINTS[i],
-              FACE_OVAL_POINTS[(i + 1) % FACE_OVAL_POINTS.length]
+              i,
+              (i + 1) % FACE_OVAL_POINTS.length
             );
           }
 
@@ -1212,6 +1259,48 @@
           faceMeshOccluder.position.set(0, 0, 0);
           faceMeshOccluder.rotation.set(0, 0, 0);
           faceMeshOccluder.scale.set(1.15, 1.15, 1.15);
+        }
+
+        if (noseOccluder && noseOccluderGeometry) {
+          noseOccluder.visible = true;
+
+          const nosePositions = [];
+          const noseVerts = [];
+
+          for (const landmark of NOSE_OUTLINE) {
+            const p = keypoints[landmark];
+            if (!p) continue;
+            const w = screenToThree(p.x, p.y);
+            noseVerts.push({ x: w.x, y: w.y, z: w.z });
+            nosePositions.push(w.x, w.y, w.z);
+          }
+
+          const noseTip = keypoints[4];
+          const noseTipW = screenToThree(noseTip.x, noseTip.y);
+
+          const noseTipIndex = noseVerts.length;
+          nosePositions.push(noseTipW.x, noseTipW.y, noseTipW.z);
+
+          const noseIndices = [];
+          for (let i = 0; i < noseVerts.length; i++) {
+            noseIndices.push(
+              noseTipIndex,
+              i,
+              (i + 1) % noseVerts.length
+            );
+          }
+
+          noseOccluderGeometry.setAttribute(
+            "position",
+            new THREE.Float32BufferAttribute(nosePositions, 3)
+          );
+
+          noseOccluderGeometry.setIndex(noseIndices);
+          noseOccluderGeometry.computeVertexNormals();
+
+          noseOccluder.position.set(0, 0, 0);
+          noseOccluder.rotation.set(0, 0, 0);
+          noseOccluder.scale.set(1, 1, 1);
         }
 
         updateTempleHingesToFace(leftWorld, rightWorld);
