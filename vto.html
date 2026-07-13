@@ -1,0 +1,1267 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Realistic GLB Face Try-On With FaceMesh Occluder</title>
+
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.10.0"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh@0.4/face_mesh.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/face-landmarks-detection@1.0.6"></script>
+
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+    }
+  }
+  </script>
+
+  <style>
+    body {
+      margin: 0;
+      overflow: hidden;
+      background: #000;
+      font-family: Arial, sans-serif;
+    }
+
+    video,
+    canvas {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 640px;
+      height: 480px;
+    }
+
+    video {
+      z-index: 1;
+      transform: scaleX(-1);
+    }
+
+    canvas {
+      z-index: 2;
+      pointer-events: none;
+    }
+
+    #output {
+      position: absolute;
+      top: 10px;
+      left: 10px;
+      color: white;
+      background: rgba(0, 0, 0, 0.75);
+      padding: 10px;
+      border-radius: 6px;
+      z-index: 10;
+      font-size: 13px;
+      line-height: 1.4;
+      max-width: 560px;
+      max-height: 460px;
+      overflow-y: auto;
+    }
+  </style>
+</head>
+
+<body>
+  <video id="video" autoplay playsinline muted></video>
+  <canvas id="canvas" width="640" height="480"></canvas>
+  <div id="output">Initializing...</div>
+
+  <script type="module">
+    import * as THREE from "three";
+    import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+    import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+
+    const video = document.getElementById("video");
+    const canvas = document.getElementById("canvas");
+    const output = document.getElementById("output");
+
+    let WIDTH = 640;
+    let HEIGHT = 480;
+
+    let scene;
+    let camera;
+    let renderer;
+    let detector;
+    let glasses = null;
+    let modelAnchors = null;
+
+    let lastPosition = new THREE.Vector3();
+    let lastScale = 1;
+
+    let smoothRotationX = 0;
+    let smoothRotationY = 0;
+    let smoothRotationZ = 0;
+
+    let faceMeshOccluder = null;
+    let faceMeshGeometry = null;
+
+    let contactShadowGroup = null;
+    let bridgeShadow = null;
+    let frameShadow = null;
+    let leftTempleShadow = null;
+    let rightTempleShadow = null;
+
+    let smoothLeftTempleRotY = 0.1;
+    let smoothRightTempleRotY = 0.1;
+
+    let specsParts = {
+      frames: null,
+      lensesInterior: null,
+      lensesExterior: null,
+      nosepads: null,
+      templeLeft: null,
+      templeRight: null,
+      earhookLeft: null,
+      earhookRight: null
+    };
+
+    let templeRig = {
+      leftGroup: null,
+      rightGroup: null,
+      leftBaseVector: null,
+      rightBaseVector: null
+    };
+
+    const GLB_FILE = "SunglassesKhronos.glb";
+
+    const MODEL_SIZE_FIX = 1.15;
+    const FRAME_WIDTH_TO_FACE_WIDTH = 0.92;
+
+    const MODEL_OFFSET_X = 0.0;
+    const MODEL_OFFSET_Y = -0.20;
+
+    const NOSE_ANCHOR_OFFSET_X = 0.0;
+    const NOSE_ANCHOR_OFFSET_Y = 0.0;
+
+    const POSITION_SMOOTHING = 0.95;
+    const SCALE_SMOOTHING = 0.25;
+
+    const REALISM = {
+      frameRoughness: 0.30,
+      frameMetalness: 0.16,
+      frameClearcoat: 0.75,
+      frameClearcoatRoughness: 0.20,
+
+      metalRoughness: 0.22,
+      metalMetalness: 0.82,
+
+      lensOpacity: 0.24,
+      lensRoughness: 0.025,
+      lensTransmission: 0.45,
+      lensThickness: 0.035,
+
+      toneMappingExposure: 1.08,
+      hemiLightIntensity: 1.10,
+      keyLightIntensity: 1.55,
+      fillLightIntensity: 0.55,
+      rimLightIntensity: 0.85,
+
+      contactShadowOpacity: 0.22
+    };
+
+    const FACE_OVAL_POINTS = [
+      10, 338, 297, 332, 284, 251, 389, 356,
+      454, 323, 361, 288, 397, 365, 379, 378,
+      400, 377, 152, 148, 176, 149, 150, 136,
+      172, 58, 132, 93, 234, 127, 162, 21,
+      54, 103, 67, 109
+    ];
+
+    const FACE_OCCLUDER_CENTER = 1;
+
+    const ENABLE_HEAD_ROTATION = true;
+
+    const YAW_STRENGTH = 0.75;
+    const PITCH_STRENGTH = 3.0;
+    const ROLL_STRENGTH = 1.15;
+
+    const YAW_DIRECTION = 1;
+    const PITCH_DIRECTION = 1;
+    const ROLL_DIRECTION = 1;
+
+    const MAX_YAW_DEG = 90;
+    const MAX_PITCH_DEG = 90;
+    const MAX_ROLL_DEG = 90;
+
+    const YAW_DEADZONE = 0.015;
+    const PITCH_DEADZONE = 0.02;
+    const ROLL_DEADZONE_DEG = 1.0;
+
+    const PITCH_BIAS = 0.27;
+
+    const HEAD_ROTATION_SMOOTHING = 0.25;
+
+    const BASE_ROTATION_X = 0.2;
+    const BASE_ROTATION_Y = 0;
+    const BASE_ROTATION_Z = 0;
+
+    const ENABLE_TEMPLE_HINGE_ROTATION = true;
+    const MAX_TEMPLE_ROTATION_DEG = 25;
+    const TEMPLE_ROTATION_SMOOTHING = 0.18;
+
+    const LEFT_TEMPLE_DIRECTION = 1;
+    const RIGHT_TEMPLE_DIRECTION = 1;
+
+    const TEMPLE_HINGE_Z_SIDE = "max";
+
+    const TEMPLE_LENGTH_SCALE = 4.0;
+
+    async function setupCamera() {
+      output.innerHTML = "Opening camera...";
+
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          width: { ideal: 640 },
+          height: { ideal: 480 },
+          facingMode: "user"
+        },
+        audio: false
+      });
+
+      video.srcObject = stream;
+
+      return new Promise((resolve) => {
+        video.onloadedmetadata = () => {
+          video.play();
+
+          WIDTH = video.videoWidth;
+          HEIGHT = video.videoHeight;
+
+          video.width = WIDTH;
+          video.height = HEIGHT;
+          video.style.width = WIDTH + "px";
+          video.style.height = HEIGHT + "px";
+
+          canvas.width = WIDTH;
+          canvas.height = HEIGHT;
+          canvas.style.width = WIDTH + "px";
+          canvas.style.height = HEIGHT + "px";
+
+          output.innerHTML = `
+            Camera Ready<br>
+            Width: ${WIDTH}<br>
+            Height: ${HEIGHT}
+          `;
+
+          resolve();
+        };
+      });
+    }
+
+    function initThree() {
+      renderer = new THREE.WebGLRenderer({
+        canvas,
+        alpha: true,
+        antialias: true,
+        powerPreference: "high-performance"
+      });
+
+      renderer.setSize(WIDTH, HEIGHT);
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      renderer.setClearColor(0x000000, 0);
+
+      renderer.outputColorSpace = THREE.SRGBColorSpace;
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.toneMappingExposure = REALISM.toneMappingExposure;
+
+      renderer.shadowMap.enabled = true;
+      renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      renderer.sortObjects = true;
+
+      if ("physicallyCorrectLights" in renderer) {
+        renderer.physicallyCorrectLights = true;
+      }
+
+      scene = new THREE.Scene();
+
+      camera = new THREE.PerspectiveCamera(
+        45,
+        WIDTH / HEIGHT,
+        0.1,
+        1000
+      );
+
+      camera.position.z = 5;
+      camera.updateProjectionMatrix();
+
+      setupRealisticLighting();
+      createContactShadows();
+      createFaceMeshOccluder();
+      loadGLB();
+    }
+
+    function setupRealisticLighting() {
+      scene.add(
+        new THREE.HemisphereLight(
+          0xffffff,
+          0x3e4653,
+          REALISM.hemiLightIntensity
+        )
+      );
+
+      const key = new THREE.DirectionalLight(
+        0xffffff,
+        REALISM.keyLightIntensity
+      );
+      key.position.set(-1.6, 1.9, 3.2);
+      key.castShadow = true;
+      scene.add(key);
+
+      const fill = new THREE.DirectionalLight(
+        0xbfd7ff,
+        REALISM.fillLightIntensity
+      );
+      fill.position.set(2.2, 0.6, 2.6);
+      scene.add(fill);
+
+      const rim = new THREE.DirectionalLight(
+        0xffffff,
+        REALISM.rimLightIntensity
+      );
+      rim.position.set(0, 1.2, -3);
+      scene.add(rim);
+
+      const pmrem = new THREE.PMREMGenerator(renderer);
+      const room = new RoomEnvironment();
+
+      scene.environment = pmrem.fromScene(room, 0.04).texture;
+    }
+
+    function screenToThree(x, y) {
+      const w = video.videoWidth || WIDTH;
+      const h = video.videoHeight || HEIGHT;
+
+      const nx = (x / w) * 2 - 1;
+      const ny = -(y / h) * 2 + 1;
+
+      const distance = camera.position.z;
+
+      const visibleHeight =
+        2 * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2) * distance;
+
+      const visibleWidth = visibleHeight * camera.aspect;
+
+      return new THREE.Vector3(
+        nx * visibleWidth / 2,
+        ny * visibleHeight / 2,
+        0
+      );
+    }
+
+    function getMaterialName(mesh, mat) {
+      return `${mesh.name || ""} ${mat?.name || ""}`.toLowerCase();
+    }
+
+    function isLensMesh(mesh, mat) {
+      const n = getMaterialName(mesh, mat);
+
+      return (
+        n.includes("lens") ||
+        n.includes("lense") ||
+        n.includes("glass") ||
+        n.includes("transparent") ||
+        mesh.name === "LensesInterior" ||
+        mesh.name === "LensesExterior" ||
+        (mat && mat.transparent && mat.opacity < 0.75)
+      );
+    }
+
+    function isMetalMesh(mesh, mat) {
+      const n = getMaterialName(mesh, mat);
+
+      return (
+        n.includes("metal") ||
+        n.includes("hinge") ||
+        n.includes("screw") ||
+        n.includes("gold") ||
+        n.includes("silver") ||
+        n.includes("nosepad") ||
+        (mat && mat.metalness && mat.metalness > 0.45)
+      );
+    }
+
+    function getSafeColor(mat, fallback) {
+      const c = new THREE.Color(fallback);
+
+      if (mat?.color?.isColor) {
+        c.copy(mat.color);
+      }
+
+      return c;
+    }
+
+    function copyCommonMaps(src, dst) {
+      if (!src || !dst) return;
+
+      dst.map = src.map || null;
+      dst.normalMap = src.normalMap || null;
+      dst.roughnessMap = src.roughnessMap || null;
+      dst.metalnessMap = src.metalnessMap || null;
+      dst.alphaMap = src.alphaMap || null;
+      dst.aoMap = src.aoMap || null;
+
+      if (src.map) {
+        src.map.colorSpace = THREE.SRGBColorSpace;
+      }
+    }
+
+    function makeLensMaterial(oldMat) {
+      const mat = new THREE.MeshPhysicalMaterial({
+        color: getSafeColor(oldMat, 0xdfefff),
+        transparent: true,
+        opacity: REALISM.lensOpacity,
+        roughness: REALISM.lensRoughness,
+        metalness: 0,
+        transmission: REALISM.lensTransmission,
+        thickness: REALISM.lensThickness,
+        ior: 1.45,
+        clearcoat: 1.0,
+        clearcoatRoughness: 0.03,
+        depthTest: true,
+        depthWrite: false,
+        side: THREE.DoubleSide
+      });
+
+      copyCommonMaps(oldMat, mat);
+      return mat;
+    }
+
+    function makeMetalMaterial(oldMat) {
+      const mat = new THREE.MeshPhysicalMaterial({
+        color: getSafeColor(oldMat, 0xd8d0c2),
+        roughness: REALISM.metalRoughness,
+        metalness: REALISM.metalMetalness,
+        clearcoat: 0.65,
+        clearcoatRoughness: 0.16,
+        depthTest: true,
+        depthWrite: true,
+        side: THREE.DoubleSide
+      });
+
+      copyCommonMaps(oldMat, mat);
+      return mat;
+    }
+
+    function makeFrameMaterial(oldMat) {
+      const color = getSafeColor(oldMat, 0x111111);
+      color.multiplyScalar(0.82);
+
+      const mat = new THREE.MeshPhysicalMaterial({
+        color,
+        roughness: REALISM.frameRoughness,
+        metalness: REALISM.frameMetalness,
+        clearcoat: REALISM.frameClearcoat,
+        clearcoatRoughness: REALISM.frameClearcoatRoughness,
+        sheen: 0.12,
+        sheenRoughness: 0.5,
+        depthTest: true,
+        depthWrite: true,
+        side: THREE.DoubleSide
+      });
+
+      copyCommonMaps(oldMat, mat);
+      return mat;
+    }
+
+    function applyRealisticMaterials(model) {
+      model.traverse((child) => {
+        if (!child.isMesh || !child.material) return;
+
+        child.castShadow = true;
+        child.receiveShadow = true;
+        child.frustumCulled = false;
+
+        const oldMats = Array.isArray(child.material)
+          ? child.material
+          : [child.material];
+
+        const newMats = oldMats.map((oldMat) => {
+          if (isLensMesh(child, oldMat)) {
+            return makeLensMaterial(oldMat);
+          }
+
+          if (isMetalMesh(child, oldMat)) {
+            return makeMetalMaterial(oldMat);
+          }
+
+          return makeFrameMaterial(oldMat);
+        });
+
+        child.material = Array.isArray(child.material)
+          ? newMats
+          : newMats[0];
+
+        child.renderOrder = isLensMesh(child, newMats[0]) ? 4 : 3;
+      });
+    }
+
+    function createRadialShadowTexture() {
+      const s = 256;
+      const c = document.createElement("canvas");
+
+      c.width = s;
+      c.height = s;
+
+      const ctx = c.getContext("2d");
+
+      const g = ctx.createRadialGradient(
+        s / 2,
+        s / 2,
+        0,
+        s / 2,
+        s / 2,
+        s / 2
+      );
+
+      g.addColorStop(0, `rgba(0,0,0,${REALISM.contactShadowOpacity})`);
+      g.addColorStop(0.55, `rgba(0,0,0,${REALISM.contactShadowOpacity * 0.45})`);
+      g.addColorStop(1, "rgba(0,0,0,0)");
+
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, s, s);
+
+      const tex = new THREE.CanvasTexture(c);
+      tex.colorSpace = THREE.SRGBColorSpace;
+
+      return tex;
+    }
+
+    function createShadowSprite(name) {
+      const m = new THREE.SpriteMaterial({
+        map: createRadialShadowTexture(),
+        transparent: true,
+        depthTest: false,
+        depthWrite: false
+      });
+
+      const sp = new THREE.Sprite(m);
+
+      sp.name = name;
+      sp.visible = false;
+      sp.renderOrder = 1;
+
+      return sp;
+    }
+
+    function createContactShadows() {
+      contactShadowGroup = new THREE.Group();
+
+      bridgeShadow = createShadowSprite("BridgeShadow");
+      frameShadow = createShadowSprite("FrameShadow");
+      leftTempleShadow = createShadowSprite("LeftTempleShadow");
+      rightTempleShadow = createShadowSprite("RightTempleShadow");
+
+      contactShadowGroup.add(
+        bridgeShadow,
+        frameShadow,
+        leftTempleShadow,
+        rightTempleShadow
+      );
+
+      scene.add(contactShadowGroup);
+    }
+
+    function hideContactShadows() {
+      if (contactShadowGroup) {
+        contactShadowGroup.visible = false;
+      }
+    }
+
+    function updateContactShadows(
+      keypoints,
+      faceWidthWorld,
+      faceHeightWorld,
+      yaw
+    ) {
+      if (!contactShadowGroup) return;
+
+      const le = keypoints[33];
+      const re = keypoints[263];
+      const nb = keypoints[168] || keypoints[6] || keypoints[1];
+
+      if (!le || !re || !nb) {
+        hideContactShadows();
+        return;
+      }
+
+      const leW = screenToThree(le.x, le.y);
+      const reW = screenToThree(re.x, re.y);
+      const noseW = screenToThree(nb.x, nb.y);
+
+      const mid = leW.clone().add(reW).multiplyScalar(0.5);
+      const eyeDist = leW.distanceTo(reW);
+      const z = glasses ? glasses.position.z + 0.02 : 0.02;
+
+      contactShadowGroup.visible = true;
+
+      for (const s of [
+        bridgeShadow,
+        frameShadow,
+        leftTempleShadow,
+        rightTempleShadow
+      ]) {
+        s.visible = true;
+      }
+
+      bridgeShadow.position.set(
+        noseW.x,
+        noseW.y - faceHeightWorld * 0.018,
+        z
+      );
+      bridgeShadow.scale.set(
+        eyeDist * 0.42,
+        faceHeightWorld * 0.08,
+        1
+      );
+      bridgeShadow.material.opacity = 0.95;
+
+      frameShadow.position.set(
+        mid.x,
+        mid.y - faceHeightWorld * 0.025,
+        z
+      );
+      frameShadow.scale.set(
+        faceWidthWorld * 0.72,
+        faceHeightWorld * 0.075,
+        1
+      );
+      frameShadow.material.opacity = 0.70;
+
+      leftTempleShadow.position.set(
+        leW.x - eyeDist * 0.55,
+        leW.y - faceHeightWorld * 0.025,
+        z
+      );
+      leftTempleShadow.scale.set(
+        eyeDist * 0.34,
+        faceHeightWorld * 0.07,
+        1
+      );
+      leftTempleShadow.material.opacity = yaw > 0 ? 0.45 : 0.85;
+
+      rightTempleShadow.position.set(
+        reW.x + eyeDist * 0.55,
+        reW.y - faceHeightWorld * 0.025,
+        z
+      );
+      rightTempleShadow.scale.set(
+        eyeDist * 0.34,
+        faceHeightWorld * 0.07,
+        1
+      );
+      rightTempleShadow.material.opacity = yaw < 0 ? 0.45 : 0.85;
+    }
+
+    function cacheSpecsParts(model) {
+      specsParts.frames =
+        model.getObjectByName("Frames") ||
+        model.getObjectByName("Frames_1");
+
+      specsParts.lensesInterior =
+        model.getObjectByName("LensesInterior") ||
+        model.getObjectByName("LensesInterior_1");
+
+      specsParts.lensesExterior =
+        model.getObjectByName("LensesExterior") ||
+        model.getObjectByName("LensesExterior_1");
+
+      specsParts.nosepads =
+        model.getObjectByName("Nosepads") ||
+        model.getObjectByName("Nosepads_1");
+
+      specsParts.templeLeft =
+        model.getObjectByName("TempleLeft") ||
+        model.getObjectByName("TempleLeft_1");
+
+      specsParts.templeRight =
+        model.getObjectByName("TempleRight") ||
+        model.getObjectByName("TempleRight_1");
+
+      specsParts.earhookLeft =
+        model.getObjectByName("EarhookLeft") ||
+        model.getObjectByName("EarhookLeft_1");
+
+      specsParts.earhookRight =
+        model.getObjectByName("EarhookRight") ||
+        model.getObjectByName("EarhookRight_1");
+    }
+
+    function getObjectBoxWorld(o) {
+      o.updateMatrixWorld(true);
+      return new THREE.Box3().setFromObject(o);
+    }
+
+    function getObjectCenterWorld(o) {
+      return getObjectBoxWorld(o).getCenter(new THREE.Vector3());
+    }
+
+    function getObjectCenterLocal(root, obj) {
+      root.updateMatrixWorld(true);
+      obj.updateMatrixWorld(true);
+
+      const c = new THREE.Box3()
+        .setFromObject(obj)
+        .getCenter(new THREE.Vector3());
+
+      return root.worldToLocal(c.clone());
+    }
+
+    function worldToRootLocal(root, worldPoint) {
+      root.updateMatrixWorld(true);
+      return root.worldToLocal(worldPoint.clone());
+    }
+
+    function createFaceMeshOccluder() {
+      faceMeshGeometry = new THREE.BufferGeometry();
+
+      const material = new THREE.MeshBasicMaterial({
+        colorWrite: false,
+        depthWrite: true,
+        depthTest: true,
+        side: THREE.DoubleSide
+      });
+
+      faceMeshOccluder = new THREE.Mesh(faceMeshGeometry, material);
+      faceMeshOccluder.renderOrder = 2;
+      faceMeshOccluder.visible = false;
+
+      scene.add(faceMeshOccluder);
+    }
+
+    function getTempleHingeWorld(templeObject) {
+      const box = getObjectBoxWorld(templeObject);
+      const center = box.getCenter(new THREE.Vector3());
+
+      const hingeZ =
+        TEMPLE_HINGE_Z_SIDE === "max"
+          ? box.max.z
+          : box.min.z;
+
+      return new THREE.Vector3(center.x, center.y, hingeZ);
+    }
+
+    function createTempleHingeRig(root) {
+      if (
+        !specsParts.templeLeft ||
+        !specsParts.templeRight ||
+        !specsParts.earhookLeft ||
+        !specsParts.earhookRight
+      ) {
+        return;
+      }
+
+      root.updateMatrixWorld(true);
+
+      const leftGroup = new THREE.Group();
+      const rightGroup = new THREE.Group();
+
+      leftGroup.name = "TempleLeft_HingePivot";
+      rightGroup.name = "TempleRight_HingePivot";
+
+      leftGroup.position.copy(
+        worldToRootLocal(root, getTempleHingeWorld(specsParts.templeLeft))
+      );
+
+      rightGroup.position.copy(
+        worldToRootLocal(root, getTempleHingeWorld(specsParts.templeRight))
+      );
+
+      root.add(leftGroup, rightGroup);
+      root.updateMatrixWorld(true);
+
+      leftGroup.attach(specsParts.templeLeft);
+      leftGroup.attach(specsParts.earhookLeft);
+
+      rightGroup.attach(specsParts.templeRight);
+      rightGroup.attach(specsParts.earhookRight);
+
+      root.updateMatrixWorld(true);
+
+      templeRig.leftGroup = leftGroup;
+      templeRig.rightGroup = rightGroup;
+
+      templeRig.leftBaseVector = worldToRootLocal(
+        root,
+        getObjectCenterWorld(specsParts.earhookLeft)
+      ).sub(leftGroup.position);
+
+      templeRig.rightBaseVector = worldToRootLocal(
+        root,
+        getObjectCenterWorld(specsParts.earhookRight)
+      ).sub(rightGroup.position);
+    }
+
+    function signedAngleXZ(a, b) {
+      const f = new THREE.Vector2(a.x, a.z).normalize();
+      const t = new THREE.Vector2(b.x, b.z).normalize();
+
+      return Math.atan2(
+        f.x * t.y - f.y * t.x,
+        f.x * t.x + f.y * t.y
+      );
+    }
+
+    function updateTempleHingesToFace(leftFaceWorld, rightFaceWorld) {
+      if (
+        !ENABLE_TEMPLE_HINGE_ROTATION ||
+        !templeRig.leftGroup ||
+        !templeRig.rightGroup
+      ) {
+        return;
+      }
+
+      glasses.updateMatrixWorld(true);
+
+      const leftTarget = glasses
+        .worldToLocal(leftFaceWorld.clone())
+        .sub(templeRig.leftGroup.position);
+
+      const rightTarget = glasses
+        .worldToLocal(rightFaceWorld.clone())
+        .sub(templeRig.rightGroup.position);
+
+      const maxRot = THREE.MathUtils.degToRad(MAX_TEMPLE_ROTATION_DEG);
+
+      let la = THREE.MathUtils.clamp(
+        signedAngleXZ(templeRig.leftBaseVector, leftTarget) *
+          LEFT_TEMPLE_DIRECTION,
+        -maxRot,
+        maxRot
+      );
+
+      let ra = THREE.MathUtils.clamp(
+        signedAngleXZ(templeRig.rightBaseVector, rightTarget) *
+          RIGHT_TEMPLE_DIRECTION,
+        -0.174533,
+        0.174533
+      );
+
+      smoothLeftTempleRotY = THREE.MathUtils.lerp(
+        smoothLeftTempleRotY,
+        la,
+        TEMPLE_ROTATION_SMOOTHING
+      );
+
+      smoothRightTempleRotY = THREE.MathUtils.lerp(
+        smoothRightTempleRotY,
+        ra,
+        TEMPLE_ROTATION_SMOOTHING
+      );
+
+      templeRig.leftGroup.rotation.y = smoothLeftTempleRotY;
+      templeRig.rightGroup.rotation.y = smoothRightTempleRotY;
+    }
+
+    function calculateModelAnchors(model) {
+      model.updateMatrixWorld(true);
+
+      const box = new THREE.Box3().setFromObject(model);
+      const size = box.getSize(new THREE.Vector3());
+      const centerWorld = box.getCenter(new THREE.Vector3());
+
+      let noseAnchorLocal = model.worldToLocal(centerWorld.clone());
+
+      if (specsParts.nosepads) {
+        noseAnchorLocal = getObjectCenterLocal(model, specsParts.nosepads);
+      }
+
+      return {
+        noseAnchorLocal,
+        modelFrameWidth: size.x,
+        fullSize: size
+      };
+    }
+
+    function applyDeadzone(v, d) {
+      return Math.abs(v) < d ? 0 : v;
+    }
+
+    function getHeadRotation(keypoints) {
+      const le = keypoints[33];
+      const re = keypoints[263];
+      const nose = keypoints[1];
+      const chin = keypoints[152];
+      const forehead = keypoints[10];
+
+      let roll =
+        -Math.atan2(re.y - le.y, re.x - le.x) *
+        ROLL_STRENGTH *
+        ROLL_DIRECTION;
+
+      const rollDead = THREE.MathUtils.degToRad(ROLL_DEADZONE_DEG);
+      const maxRoll = THREE.MathUtils.degToRad(MAX_ROLL_DEG);
+
+      if (Math.abs(roll) < rollDead) {
+        roll = 0;
+      }
+
+      roll = THREE.MathUtils.clamp(roll, -maxRoll, maxRoll);
+
+      let yaw = 0;
+      const eyeDistX = Math.abs(re.x - le.x);
+
+      if (eyeDistX > 1) {
+        yaw =
+          ((re.z - le.z) / eyeDistX) *
+          YAW_STRENGTH *
+          YAW_DIRECTION;
+      }
+
+      yaw = THREE.MathUtils.clamp(
+        applyDeadzone(yaw, YAW_DEADZONE),
+        -THREE.MathUtils.degToRad(MAX_YAW_DEG),
+        THREE.MathUtils.degToRad(MAX_YAW_DEG)
+      );
+
+      let pitch = 0;
+
+      if (nose && forehead && chin && le && re) {
+        const fh = Math.abs(chin.y - forehead.y);
+
+        if (fh > 1) {
+          const eyeMidY = (le.y + re.y) / 2;
+          const noseFrac = (nose.y - eyeMidY) / fh;
+          pitch =
+            (noseFrac - PITCH_BIAS) *
+            PITCH_STRENGTH *
+            PITCH_DIRECTION;
+        }
+
+      }
+
+      pitch = THREE.MathUtils.clamp(
+        applyDeadzone(pitch, PITCH_DEADZONE),
+        -THREE.MathUtils.degToRad(MAX_PITCH_DEG),
+        THREE.MathUtils.degToRad(MAX_PITCH_DEG)
+      );
+
+      return {
+        x: pitch,
+        y: yaw,
+        z: roll
+      };
+    }
+
+    function loadGLB() {
+      output.innerHTML = "Loading GLB...";
+
+      new GLTFLoader().load(
+        GLB_FILE,
+
+        (gltf) => {
+          glasses = gltf.scene;
+          glasses.visible = false;
+          glasses.renderOrder = 3;
+
+          scene.add(glasses);
+          glasses.updateMatrixWorld(true);
+
+          cacheSpecsParts(glasses);
+          applyRealisticMaterials(glasses);
+          createTempleHingeRig(glasses);
+
+          if (specsParts.earhookLeft) specsParts.earhookLeft.visible = false;
+          if (specsParts.earhookRight) specsParts.earhookRight.visible = false;
+
+          if (specsParts.templeLeft && specsParts.templeLeft.children[0]) {
+            specsParts.templeLeft.children[0].scale.y = TEMPLE_LENGTH_SCALE;
+          }
+          if (specsParts.templeRight && specsParts.templeRight.children[0]) {
+            specsParts.templeRight.children[0].scale.y = TEMPLE_LENGTH_SCALE;
+          }
+
+          modelAnchors = calculateModelAnchors(glasses);
+
+          output.innerHTML = `
+            ✅ GLB Loaded<br><br>
+
+            Frames: ${specsParts.frames ? "✅ Found" : "❌ Missing"}<br>
+            LensesInterior: ${specsParts.lensesInterior ? "✅ Found" : "❌ Missing"}<br>
+            LensesExterior: ${specsParts.lensesExterior ? "✅ Found" : "❌ Missing"}<br>
+            Nosepads: ${specsParts.nosepads ? "✅ Found" : "❌ Missing"}<br>
+            TempleLeft: ${specsParts.templeLeft ? "✅ Found" : "❌ Missing"}<br>
+            TempleRight: ${specsParts.templeRight ? "✅ Found" : "❌ Missing"}<br>
+            EarhookLeft: ${specsParts.earhookLeft ? "✅ Found" : "❌ Missing"}<br>
+            EarhookRight: ${specsParts.earhookRight ? "✅ Found" : "❌ Missing"}<br><br>
+
+            Model Width: ${modelAnchors.modelFrameWidth.toFixed(4)}<br><br>
+
+            ✅ Realistic PBR materials applied<br>
+            ✅ Studio reflection lighting applied<br><br>
+
+            Waiting for FaceMesh...
+          `;
+        },
+
+        (xhr) => {
+          if (xhr.total) {
+            output.innerHTML = `
+              Loading GLB: ${((xhr.loaded / xhr.total) * 100).toFixed(1)}%
+            `;
+          }
+        },
+
+        (error) => {
+          output.innerHTML = "❌ GLB Load Error. Check file name/path.";
+          console.error(error);
+        }
+      );
+    }
+
+    async function loadFaceMesh() {
+      output.innerHTML = "Loading FaceMesh...";
+
+      detector = await faceLandmarksDetection.createDetector(
+        faceLandmarksDetection.SupportedModels.MediaPipeFaceMesh,
+        {
+          runtime: "mediapipe",
+          refineLandmarks: true,
+          solutionPath: "https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh@0.4"
+        }
+      );
+
+      output.innerHTML = "✅ FaceMesh Ready";
+    }
+
+    async function detect() {
+      if (!detector || !glasses || !modelAnchors) {
+        renderer.render(scene, camera);
+        requestAnimationFrame(detect);
+        return;
+      }
+
+      if (
+        video.readyState < 2 ||
+        video.videoWidth === 0 ||
+        video.videoHeight === 0
+      ) {
+        output.innerHTML = "Waiting for camera frame...";
+        renderer.render(scene, camera);
+        requestAnimationFrame(detect);
+        return;
+      }
+
+      try {
+        const faces = await detector.estimateFaces(video, {
+          flipHorizontal: true
+        });
+
+        if (faces.length === 0) {
+          glasses.visible = false;
+          hideContactShadows();
+
+          if (faceMeshOccluder) {
+            faceMeshOccluder.visible = false;
+          }
+
+          output.innerHTML = "❌ No Face Detected";
+
+          renderer.render(scene, camera);
+          requestAnimationFrame(detect);
+          return;
+        }
+
+        const keypoints = faces[0].keypoints;
+
+        const noseBridge = keypoints[168] || keypoints[6] || keypoints[1];
+
+        const faceSideLeft = keypoints[234];
+        const faceSideRight = keypoints[454];
+
+        const forehead = keypoints[10];
+        const chin = keypoints[152];
+
+        const noseWorld = screenToThree(noseBridge.x, noseBridge.y);
+
+        const leftWorld = screenToThree(faceSideLeft.x, faceSideLeft.y);
+        const rightWorld = screenToThree(faceSideRight.x, faceSideRight.y);
+
+        const foreheadWorld = screenToThree(forehead.x, forehead.y);
+        const chinWorld = screenToThree(chin.x, chin.y);
+
+        noseWorld.x += NOSE_ANCHOR_OFFSET_X;
+        noseWorld.y += NOSE_ANCHOR_OFFSET_Y;
+
+        const faceWidthWorld = leftWorld.distanceTo(rightWorld);
+        const faceHeightWorld = foreheadWorld.distanceTo(chinWorld);
+
+        const desiredFrameWidth =
+          faceWidthWorld * FRAME_WIDTH_TO_FACE_WIDTH;
+
+        const rawScale =
+          (desiredFrameWidth / modelAnchors.modelFrameWidth) *
+          MODEL_SIZE_FIX;
+
+        lastScale = THREE.MathUtils.lerp(
+          lastScale,
+          rawScale,
+          SCALE_SMOOTHING
+        );
+
+        glasses.scale.set(lastScale, lastScale, lastScale);
+
+        if (ENABLE_HEAD_ROTATION) {
+          const r = getHeadRotation(keypoints);
+
+          smoothRotationX = THREE.MathUtils.lerp(
+            smoothRotationX,
+            r.x,
+            HEAD_ROTATION_SMOOTHING
+          );
+
+          smoothRotationY = THREE.MathUtils.lerp(
+            smoothRotationY,
+            r.y,
+            HEAD_ROTATION_SMOOTHING
+          );
+
+          smoothRotationZ = THREE.MathUtils.lerp(
+            smoothRotationZ,
+            r.z,
+            HEAD_ROTATION_SMOOTHING
+          );
+
+          glasses.rotation.set(
+            BASE_ROTATION_X + smoothRotationX,
+            BASE_ROTATION_Y + smoothRotationY,
+            BASE_ROTATION_Z + smoothRotationZ
+          );
+        } else {
+          glasses.rotation.set(
+            BASE_ROTATION_X,
+            BASE_ROTATION_Y,
+            BASE_ROTATION_Z
+          );
+        }
+
+        const anchorOffset = modelAnchors.noseAnchorLocal
+          .clone()
+          .multiplyScalar(lastScale)
+          .applyEuler(glasses.rotation);
+
+        const targetPosition = noseWorld.clone().sub(anchorOffset);
+
+        targetPosition.x += MODEL_OFFSET_X;
+        targetPosition.y += MODEL_OFFSET_Y;
+
+        if (!glasses.visible) {
+          lastPosition.copy(targetPosition);
+        } else {
+          lastPosition.lerp(targetPosition, POSITION_SMOOTHING);
+        }
+
+        glasses.position.copy(lastPosition);
+        glasses.visible = true;
+
+        updateContactShadows(
+          keypoints,
+          faceWidthWorld,
+          faceHeightWorld,
+          smoothRotationY
+        );
+
+        if (faceMeshOccluder && faceMeshGeometry) {
+          faceMeshOccluder.visible = true;
+
+          const positions = [];
+
+          for (let i = 0; i < keypoints.length; i++) {
+            const p = keypoints[i];
+            const w = screenToThree(p.x, p.y);
+
+            // Keep occluder slightly in front of glasses depth
+            w.z = glasses.position.z - 0.55;
+
+            positions.push(w.x, w.y, w.z);
+          }
+
+          // Create real face center by averaging face oval points
+          const center = new THREE.Vector3();
+
+          for (const index of FACE_OVAL_POINTS) {
+            const p = keypoints[index];
+            const w = screenToThree(p.x, p.y);
+            center.add(w);
+          }
+
+          center.divideScalar(FACE_OVAL_POINTS.length);
+          center.z = glasses.position.z - 0.55;
+
+          // Add calculated center point as extra vertex
+          const centerIndex = positions.length / 3;
+          positions.push(center.x, center.y, center.z);
+
+          const indices = [];
+
+          for (let i = 0; i < FACE_OVAL_POINTS.length; i++) {
+            indices.push(
+              centerIndex,
+              FACE_OVAL_POINTS[i],
+              FACE_OVAL_POINTS[(i + 1) % FACE_OVAL_POINTS.length]
+            );
+          }
+
+          faceMeshGeometry.setAttribute(
+            "position",
+            new THREE.Float32BufferAttribute(positions, 3)
+          );
+
+          faceMeshGeometry.setIndex(indices);
+          faceMeshGeometry.computeVertexNormals();
+
+          faceMeshOccluder.position.set(0, 0, 0);
+          faceMeshOccluder.rotation.set(0, 0, 0);
+          faceMeshOccluder.scale.set(1.15, 1.15, 1.15);
+        }
+
+        updateTempleHingesToFace(leftWorld, rightWorld);
+
+        output.innerHTML = `
+          ✅ Face Detected<br><br>
+
+          <b>Realism</b><br>
+          PBR Materials: Active<br>
+          Environment Reflection: Active<br>
+          Contact Shadows: Active<br><br>
+
+          <b>Scale Logic</b><br>
+          Face Width World: ${faceWidthWorld.toFixed(4)}<br>
+          Desired Frame Width: ${desiredFrameWidth.toFixed(4)}<br>
+          Model Width: ${modelAnchors.modelFrameWidth.toFixed(4)}<br>
+          Final Scale: ${lastScale.toFixed(4)}<br><br>
+
+          <b>Head Rotation</b><br>
+          Pitch X: ${THREE.MathUtils.radToDeg(glasses.rotation.x).toFixed(2)} deg<br>
+          Yaw Y: ${THREE.MathUtils.radToDeg(glasses.rotation.y).toFixed(2)} deg<br>
+          Roll Z: ${THREE.MathUtils.radToDeg(glasses.rotation.z).toFixed(2)} deg<br><br>
+
+          <b>Position</b><br>
+          x=${glasses.position.x.toFixed(3)},
+          y=${glasses.position.y.toFixed(3)},
+          z=${glasses.position.z.toFixed(3)}
+        `;
+      } catch (error) {
+        output.innerHTML = "❌ Detection Error: " + error.message;
+        console.error(error);
+      }
+
+      renderer.render(scene, camera);
+      requestAnimationFrame(detect);
+    }
+
+    async function main() {
+      try {
+        await setupCamera();
+        initThree();
+        await loadFaceMesh();
+        detect();
+      } catch (error) {
+        output.innerHTML = "❌ Main Error: " + error.message;
+        console.error(error);
+      }
+    }
+
+    main();
+  </script>
+</body>
+</html>
